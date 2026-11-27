@@ -192,10 +192,28 @@ hundreds of milliseconds.
 
 ## Results
 
-> **Pending.** Real-data (VoiceBank-DEMAND) training and evaluation have not been run yet
-> for this version. This section will be filled in with the measured `evaluate` table
-> (SI-SDR, SNR, STOI, PESQ for noisy input vs. denoised output on `testset_wav`) once that
-> run is done. No numbers are reported here until then.
+`AudioUNet_v3` at its defaults (7.52 M parameters), trained on the 16 kHz copy of
+VoiceBank-DEMAND `trainset_28spk_wav` (10,802 files; speakers p226 and p287, 770 files,
+held out for validation) and evaluated on full utterances of `testset_wav` (824 files, two
+unseen speakers). Measured on November 27, 2026 with
+`python -m src.training.evaluate --checkpoint runs/v3/best.pt --data-dir D:/vbd_16k`:
+
+| Metric      | Noisy | Denoised | Change  |
+|-------------|------:|---------:|--------:|
+| SI-SDR (dB) | 8.444 |   18.794 | +10.350 |
+| SNR (dB)    | 8.444 |   18.835 | +10.391 |
+| STOI        | 0.921 |    0.943 |  +0.022 |
+
+Notes on this run:
+
+- Training ran all 50 epochs in about 34 minutes on one RTX 5090 (batch size 16, 2-second
+  crops, AdamW at 3e-4). Early stopping never triggered and the learning rate was never
+  reduced; validation loss was still falling slowly at the end (best at epoch 50, validation
+  SI-SDR improvement +8.73 dB on 2-second centre crops), so the model is not fully converged.
+- PESQ was not measured because the optional `pesq` package was not installed.
+- This is a single run with seed 0; no repeats were made, so run-to-run variation is unknown.
+- Nobody has done a listening test yet. The numbers say the output is closer to the clean
+  reference; they do not by themselves say it sounds good.
 
 ## License
 
