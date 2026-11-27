@@ -1,24 +1,13 @@
-# Core ML dependencies
-torch>=2.0.0
-torchvision>=0.15.0
-torchaudio>=2.0.0
-numpy>=1.21.0
-scikit-learn>=1.0.0
+torch
+torchaudio
+numpy
+soundfile
+tqdm
+matplotlib
+pystoi
+pytest
 
-# Audio processing
-soundfile>=0.12.0
-librosa>=0.9.0
-
-# Visualization
-matplotlib>=3.5.0
-seaborn>=0.11.0
-
-# Development
-pytest>=7.0.0
-black>=22.0.0
-flake8>=4.0.0
-pre-commit>=2.20.0
-
-# Documentation
-sphinx>=5.0.0
-myst-parser>=0.18.0
+# Optional
+# pesq          # PESQ metric in evaluation (needs a C compiler on some platforms)
+# sounddevice   # live microphone demo (src/demonstrative/live_denoise.py)
+# jupyter       # notebooks/demo.ipynb

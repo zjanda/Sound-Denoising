@@ -1,78 +1,157 @@
+"""Manifests: lists of ``{'noisy_path', 'clean_path'}`` pairs for VoiceBank-DEMAND."""
+from __future__ import annotations
+
 import json
 import os
-import pprint
-import sys
-import torchaudio
-from pathlib import Path
-from tqdm import tqdm
+import warnings
+from pathlib import Path, PurePosixPath
 
-def get_data_dir():
-    workspace_name = 'Sound_Denoising.code-workspace'
-    # Step back in the directory tree until you find the workspace file
-    # print('Path:', p / workspace_name)
-    while not Path(workspace_name).exists():
-        os.chdir('..')
-        print('checking for workspace file in', os.getcwd(), '...')
+WORKSPACE_FILE = "Sound_Denoising.code-workspace"
+DATA_DIR_ENV = "VOICEBANK_DEMAND_DIR"
 
-    print('Found workspace file in', os.getcwd())
-    with open(workspace_name, 'r') as f:
-        data = json.load(f)
-        data_dir = data['folders'][1]['path'] + '/'
-    print('Data directory:', data_dir)
-    return data_dir
-    
 
-def create_manifest(manifest_name: str, 
-                    data_dir: str, 
-                    sub_dir_context: str, 
+def _strip_prefix(sub_dir_context: str) -> str:
+    for prefix in ("clean_", "noisy_"):
+        if sub_dir_context.startswith(prefix):
+            return sub_dir_context[len(prefix):]
+    return sub_dir_context
+
+
+def create_manifest(manifest_name: str | None, data_dir, sub_dir_context: str,
                     save: bool = True) -> list[dict]:
-    """
-    Create a manifest for the given subdirectory.
+    """Pair ``clean_<ctx>`` and ``noisy_<ctx>`` files under ``data_dir`` by relative path.
+
     Args:
-        manifest_name: str, name of the manifest to create
-        data_dir: str, path to the data directory
-        sub_dir_context: str, contextual string related to the subdirectories
-            to create manifest for -> e.g. 'trainset_28spk_wav' -> 'clean_trainset_28spk_wav' and 'noisy_trainset_28spk_wav'
-        save: bool, whether to save the manifest to a file
-        debug: bool, whether to print debug information
+        manifest_name: JSON file to write (``None`` = do not write).
+        data_dir: dataset root containing ``clean_<ctx>/`` and ``noisy_<ctx>/``.
+        sub_dir_context: e.g. ``'trainset_28spk_wav'`` (a ``clean_``/``noisy_`` prefix is
+            accepted and stripped).
+        save: write the manifest to ``manifest_name``.
+
     Returns:
-        manifest: list[dict[str, str]], list of dictionaries containing the noisy (input) and clean (target) paths
+        Sorted list of ``{'noisy_path': str, 'clean_path': str}``.
+
+    Raises:
+        FileNotFoundError: if either folder is missing.
     """
-    manifest = []
-    if 'clean_' in sub_dir_context:
-        # drop the 'clean_' prefix from the dir_context if included
-        sub_dir_context = sub_dir_context.replace('clean_', '')
-    if 'noisy_' in sub_dir_context:
-        # drop the 'noisy_' prefix from the dir_context if included
-        sub_dir_context = sub_dir_context.replace('noisy_', '')
+    ctx = _strip_prefix(sub_dir_context)
+    data_dir = Path(data_dir)
+    clean_dir, noisy_dir = data_dir / f"clean_{ctx}", data_dir / f"noisy_{ctx}"
+    for d in (clean_dir, noisy_dir):
+        if not d.is_dir():
+            raise FileNotFoundError(f"Folder {d} does not exist")
 
-    path = data_dir + "clean_" + sub_dir_context
+    clean_files = {p.relative_to(clean_dir).as_posix() for p in clean_dir.rglob("*.wav")}
+    noisy_files = {p.relative_to(noisy_dir).as_posix() for p in noisy_dir.rglob("*.wav")}
+    unmatched = clean_files ^ noisy_files
+    if unmatched:
+        warnings.warn(f"{len(unmatched)} files in {ctx} have no clean/noisy partner and were "
+                      f"skipped (e.g. {sorted(unmatched)[0]})")
 
-    if not Path(path).exists():
-        raise Exception(f'Path {path} does not exist')
-    
-    # create a list of dictionaries containing the clean and noisy paths
-    for wav_path in tqdm(Path(path).glob('**/*.wav'), desc=f'Creating manifest for {sub_dir_context}'):
-        create_path = lambda x: str(data_dir + x + '_' + sub_dir_context + '/' + wav_path.name)
-        manifest.append({
-            'clean_path': create_path('clean'),
-            'noisy_path': create_path('noisy'),
-        })
+    manifest = [{"noisy_path": (noisy_dir / rel).as_posix(),
+                 "clean_path": (clean_dir / rel).as_posix()}
+                for rel in sorted(clean_files & noisy_files)]
 
-    if save:
-        print(f'Saving manifest to {manifest_name}')
-        with open(manifest_name, 'w') as f:
-            json.dump(manifest, f)
+    if save and manifest_name is not None:
+        Path(manifest_name).parent.mkdir(parents=True, exist_ok=True)
+        with open(manifest_name, "w") as f:
+            json.dump(manifest, f, indent=1)
     return manifest
 
-def load_manifest(manifest_name: str) -> list[dict]:
-    with open(manifest_name, 'r') as f:
-        return json.load(f)
-        
-if __name__ == '__main__':
-    data_dir = get_data_dir()
-    manifest_name = 'manifest_trainset_28spk_wav.json'
-    manifest = create_manifest(manifest_name, data_dir, 'trainset_28spk_wav', save=True)
-    print('len of manifest:', len(manifest))
-    manifest_size = sys.getsizeof(manifest) / 1024 / 1024
-    print(f'size of manifest: {manifest_size:.2f} MB')
+
+def reroot_manifest(manifest: list[dict], data_dir) -> list[dict]:
+    """Point every path at a new dataset root.
+
+    The part of each path from the ``clean_*``/``noisy_*`` folder onwards is kept; everything
+    before it is replaced by ``data_dir``. Windows backslashes are handled.
+    """
+    root = Path(data_dir)
+    out = []
+    for item in manifest:
+        new = {}
+        for key, value in item.items():
+            if not key.endswith("_path"):
+                new[key] = value
+                continue
+            parts = PurePosixPath(str(value).replace("\\", "/")).parts
+            idx = next((i for i, p in enumerate(parts)
+                        if p.startswith("clean_") or p.startswith("noisy_")), None)
+            if idx is None:
+                raise ValueError(f"cannot find a clean_/noisy_ folder in {value}")
+            new[key] = root.joinpath(*parts[idx:]).as_posix()
+        out.append(new)
+    return out
+
+
+def load_manifest(manifest_name, data_dir=None) -> list[dict]:
+    """Load a manifest JSON; if ``data_dir`` is given, re-root its paths there."""
+    with open(manifest_name, "r") as f:
+        manifest = json.load(f)
+    if data_dir is not None:
+        manifest = reroot_manifest(manifest, data_dir)
+    return manifest
+
+
+def speaker_of(path) -> str:
+    """Speaker id from a VoiceBank file name, e.g. ``.../p226_001.wav`` -> ``'p226'``."""
+    name = PurePosixPath(str(path).replace("\\", "/")).name
+    return name.split("_")[0]
+
+
+def split_by_speaker(manifest: list[dict], val_speakers) -> tuple[list[dict], list[dict]]:
+    """Split into ``(train, val)``; items whose speaker is in ``val_speakers`` go to val."""
+    val_speakers = set(val_speakers or [])
+    train, val = [], []
+    for item in manifest:
+        (val if speaker_of(item["clean_path"]) in val_speakers else train).append(item)
+    return train, val
+
+
+def _find_workspace_file() -> Path | None:
+    starts = [Path.cwd().resolve(), Path(__file__).resolve().parent]
+    for start in starts:
+        for d in (start, *start.parents):
+            candidate = d / WORKSPACE_FILE
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def get_data_dir() -> str:
+    """Dataset root: ``$VOICEBANK_DEMAND_DIR``, else the second folder in the workspace file.
+
+    The working directory is not changed.
+
+    Raises:
+        FileNotFoundError: if neither source gives a directory.
+    """
+    env = os.environ.get(DATA_DIR_ENV)
+    if env:
+        return env
+    ws = _find_workspace_file()
+    if ws is not None:
+        with open(ws, "r") as f:
+            data = json.load(f)
+        folders = data.get("folders", [])
+        if len(folders) > 1 and "path" in folders[1]:
+            path = Path(folders[1]["path"])
+            if not path.is_absolute():
+                path = ws.parent / path
+            return path.as_posix()
+    raise FileNotFoundError(
+        f"No dataset directory: set {DATA_DIR_ENV} or add the dataset as the second folder "
+        f"in {WORKSPACE_FILE}, or pass --data-dir.")
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Write a VoiceBank-DEMAND manifest.")
+    parser.add_argument("--data-dir", default=None)
+    parser.add_argument("--subset", default="trainset_28spk_wav")
+    parser.add_argument("--out", default=None, help="JSON path (default: manifest_<subset>.json)")
+    args = parser.parse_args()
+    data_dir = args.data_dir or get_data_dir()
+    out = args.out or f"manifest_{_strip_prefix(args.subset)}.json"
+    m = create_manifest(out, data_dir, args.subset, save=True)
+    print(f"{len(m)} pairs written to {out}")

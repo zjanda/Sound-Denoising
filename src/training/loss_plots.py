@@ -21,7 +21,7 @@ class TkLossPlotter:
         plotter.update(0.123)                  # per-batch training loss (running avg)
         plotter.update((0.12, 0.15))           # per-epoch (train, val)
         plotter.snapshot("plots/live.png")     # save any time (non-blocking)
-        plotter.stop(save_snapshot=True)       # final save + close
+        plotter.stop(save_dir="plots")         # final save + close
     """
     width: int = 900
     height: int = 500
@@ -190,4 +190,4 @@ if __name__ == "__main__":
             if step % 100 == 0:
                 plotter.snapshot()  # save mid-run
     finally:
-        plotter.stop(save_snapshot=True)
+        plotter.stop(save_dir="./loss_plots/demo")

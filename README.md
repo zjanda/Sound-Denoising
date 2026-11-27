@@ -1,76 +1,202 @@
-# Sound Denoising with Deep Learning
+# Sound Denoising
 
-[![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/downloads/)
-[![PyTorch](https://img.shields.io/badge/PyTorch-2.0+-red.svg)](https://pytorch.org/)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+A PyTorch speech denoiser that works directly on waveforms. It is trained on
+[VoiceBank-DEMAND](https://datashare.ed.ac.uk/handle/10283/2791) (or on a built-in synthetic
+dataset), and includes evaluation with standard metrics, a file/folder denoising command, and
+a live microphone demo.
 
-## Overview
+The first version of this project did not denoise anything; see
+[docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md) for what went wrong and how it was fixed.
 
-Advanced audio denoising system using U-Net architecture with PyTorch. This project demonstrates state-of-the-art techniques for removing noise from audio recordings while preserving audio quality.
+## Layout
 
-## Features
+```
+src/
+  data/
+    audio_io.py        load/save/resample audio (soundfile + torchaudio.functional.resample)
+    dataset.py         AudioDataset: aligned noisy/clean crops, padding, augmentation
+    manifest.py        file pairing, speaker split, dataset location
+    prepare.py         CLI: write a resampled (16 kHz) copy of the dataset
+    synthetic.py       CLI/function: synthetic dataset in the VoiceBank-DEMAND layout
+  models/
+    model_classes.py   AudioUNet_v1, AudioUNet_v2 (original, kept for comparison), AudioUNet_v3
+    checkpoint.py      build_model, save_checkpoint, load_checkpoint
+  training/
+    loss_functions.py  si_sdr, si_sdr_loss, spectral_l1, ...
+    helpers.py         get_dataloader, denoise_loss, mr_stft_loss, train_model, evaluate_model
+    metrics.py         SI-SDR, SNR, STOI (pystoi), PESQ (optional)
+    train.py           CLI: training
+    evaluate.py        CLI: test-set evaluation
+    loss_plots.py      optional live Tk loss plotter
+  inference/
+    denoise.py         Denoiser, StreamingDenoiser, CLI
+  demonstrative/
+    data_visualization.py  waveform and spectrogram plots
+    live_denoise.py        microphone -> model -> speakers (needs sounddevice)
+    live_sound_visualizer.py
+tests/                 pytest suite (runs on CPU on synthetic data)
+notebooks/demo.ipynb   listen -> train -> evaluate -> listen
+notebooks/archive/     the original notebooks and plots (historical, not expected to run)
+docs/RETROSPECTIVE.md
+```
 
-- **U-Net Architecture**: Custom AudioUNet implementation for audio processing
-- **Multiple Loss Functions**: SI-SDR, RMS gain, and custom loss combinations
-- **Data Augmentation**: Advanced audio preprocessing and augmentation
-- **K-Fold Validation**: Robust model evaluation with cross-validation
-- **Real-time Processing**: Live audio denoising capabilities
+## Install
 
-## Architecture
-
-- **Encoder**: 4-layer convolutional network with increasing channels (64→512)
-- **Decoder**: 4-layer deconvolutional network with skip connections
-- **Normalization**: GroupNorm for stable training
-- **Activation**: ReLU with dropout for regularization
-
-## Results per model
-Training/Validation Loss:
-Model AudioUNet_v1() Best Validation Loss: 0.1136 at epoch 6
-Model AudioUNet_v2() Best Validation Loss: 0.1601 at epoch 4
-
-SI_SDRi/Custom performance metric
-Model AudioUNet_v1() SI-SDRi: -5.10 dB
-Model AudioUNet_v1() performance: 1.006414, progress: 0.369844
-Model AudioUNet_v2() SI-SDRi: -35.31 dB
-Model AudioUNet_v2() performance: 0.786563, progress: 0.273745
-
-## Installation
+Python 3.10 or newer.
 
 ```bash
 git clone https://github.com/zjanda/Sound-Denoising.git
-cd Sound_Denoising
+cd Sound-Denoising
+python -m venv .venv
+.venv/Scripts/activate        # Windows; on Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-## Usage
+For a CUDA build of PyTorch, install `torch`/`torchaudio` from the
+[PyTorch index](https://pytorch.org/get-started/locally/) first. Optional extras:
+`pip install pesq` (PESQ in evaluation), `pip install sounddevice` (live demo),
+`pip install jupyter` (notebook).
 
-### Basic Training
-```python
-from src.models.model_classes import AudioUNet_v1
-from src.training.helpers import train_model
+Run the tests:
 
-model = AudioUNet_v1()
-train_model(model, train_loader, val_loader, epochs=100)
+```bash
+python -m pytest
 ```
 
-## Testing
-TODO: Write tests
+## Data
 
+### Synthetic (no download)
 
-## Contributing
+```bash
+python -m src.data.synthetic --out-dir data/synthetic
+```
 
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Add tests
-5. Submit a pull request
+writes 400 training and 40 test pairs of speech-like harmonic signals mixed with coloured
+noise, mains hum and clicks, in the VoiceBank-DEMAND folder layout. `train --synthetic` does
+this automatically. It is a pipeline check, not a substitute for real speech.
+
+### VoiceBank-DEMAND
+
+Download the 28-speaker training set and the test set (clean and noisy). The expected
+layout is:
+
+```
+<data-dir>/clean_trainset_28spk_wav/p226_001.wav ...
+<data-dir>/noisy_trainset_28spk_wav/p226_001.wav ...
+<data-dir>/clean_testset_wav/p232_001.wav ...
+<data-dir>/noisy_testset_wav/p232_001.wav ...
+```
+
+The files are 48 kHz. Make a 16 kHz copy once (the source is only read):
+
+```bash
+python -m src.data.prepare --data-dir D:/clean_noisy_sound_dataset --out-dir D:/vbd_16k
+```
+
+Commands take `--data-dir`. Without it the dataset location is read from the
+`VOICEBANK_DEMAND_DIR` environment variable, then from the second folder listed in
+`Sound_Denoising.code-workspace`.
+
+Speakers `p226` and `p287` are held out of the training set for validation
+(`--val-speakers`); the official test set (`testset_wav`, speakers `p232` and `p257`) is used
+only by `evaluate`.
+
+## Train
+
+```bash
+# pipeline sanity check on synthetic data
+python -m src.training.train --synthetic --epochs 12 --out-dir runs/synthetic
+
+# real data
+python -m src.training.train --data-dir D:/vbd_16k --out-dir runs/v3
+
+# continue an interrupted run (reads runs/v3/last.pt)
+python -m src.training.train --data-dir D:/vbd_16k --out-dir runs/v3 --resume
+```
+
+Defaults: `AudioUNet_v3`, 2 s random crops at 16 kHz with gain/noise-level augmentation,
+batch 16, AdamW (lr 3e-4, weight decay 1e-4), `ReduceLROnPlateau(factor=0.5, patience=3)`,
+gradient clipping at 5, early stopping after 8 epochs without a better validation loss,
+up to 50 epochs. The same loss (`denoise_loss`: time-domain L1 + MSE, multi-resolution STFT
+magnitude and log-magnitude, a small level term) is used for training and validation, and
+validation SI-SDR improvement is reported every epoch.
+
+Each epoch writes to `--out-dir`: `best.pt`, `last.pt` (with optimizer/scheduler state for
+`--resume`), `history.json`, `config.json` and `training_curves.png`. See
+`python -m src.training.train --help` for all flags (`--max-samples`, `--steps-per-epoch`,
+`--model v1|v2|v3`, `--base-channels`, `--depth`, `--num-workers`, ...). On Windows, use
+`--num-workers 0` if DataLoader worker processes misbehave.
+
+## Evaluate
+
+```bash
+python -m src.training.evaluate --checkpoint runs/v3/best.pt --data-dir D:/vbd_16k
+```
+
+Runs the model on full test utterances and prints a noisy / denoised / change table for
+SI-SDR, SNR, STOI and (if `pesq` is installed) PESQ. Writes `metrics.json` (averages and
+per-file values) and, for the first `--num-samples` files, the noisy/denoised/clean wavs and
+a spectrogram comparison figure to `runs/v3/eval/` (or `--out-dir`).
+
+## Denoise files
+
+```bash
+python -m src.inference.denoise recording.wav more_recordings/ --checkpoint runs/v3/best.pt --out-dir denoised
+```
+
+Accepts files and directories (searched recursively for `.wav`). Any length, sample rate and
+channel count; long files are processed in overlapping, cross-faded chunks. From Python:
+
+```python
+from src.inference.denoise import Denoiser
+dn = Denoiser.from_checkpoint('runs/v3/best.pt')
+clean = dn.denoise(waveform, sample_rate)      # [T] or [C, T], tensor or numpy
+dn.denoise_file('in.wav', 'out.wav')
+```
+
+## Live demo
+
+```bash
+pip install sounddevice
+python -m src.demonstrative.live_denoise --checkpoint runs/v3/best.pt   # use headphones
+```
+
+Microphone audio is processed in blocks (`--block-ms`, default 100) with a context buffer
+(`--context-seconds`); `--bypass` passes audio through unchanged for comparison and
+`--list-devices` lists audio devices. The model is not causal, so live quality is lower than
+offline, especially at small block sizes.
+
+## The model
+
+`AudioUNet_v3` is a 1-D U-Net on the raw waveform:
+
+- stem convolution (kernel 7) to 32 channels;
+- 4 encoder stages, each a strided convolution (kernel 8, stride 4) plus a kernel-3
+  convolution, doubling channels (64, 128, 256, 512, capped by `max_channels`), so the
+  bottleneck runs at 1/256 of the sample rate;
+- a bottleneck of 3 residual blocks with dilations 1, 2, 4;
+- a decoder of transposed convolutions; each stage is concatenated with the encoder features
+  at the same resolution (skip connections) and fused by a kernel-3 convolution;
+- a 1x1 output head, initialised to zero and **added to the input**, so the untrained model
+  is exactly the identity and training starts from "do no harm".
+
+GroupNorm and GELU are used throughout. The input is divided by its standard deviation and
+the output multiplied back, so the model behaves the same at any recording level. Inputs of
+any length are padded to a multiple of 256 and cropped back. About 7.5 M parameters at the
+defaults (7,515,937).
+
+`AudioUNet_v1` and `AudioUNet_v2` are the original models, kept for comparison. v1 has no
+down-sampling and no skips (a receptive field of 17 samples, about 1 ms); v2 down-samples by
+8 but has no skips (82 samples, about 5 ms). Both are too short-sighted for speech, whose structure spans tens to
+hundreds of milliseconds.
+
+## Results
+
+> **Pending.** Real-data (VoiceBank-DEMAND) training and evaluation have not been run yet
+> for this version. This section will be filled in with the measured `evaluate` table
+> (SI-SDR, SNR, STOI, PESQ for noisy input vs. denoised output on `testset_wav`) once that
+> run is done. No numbers are reported here until then.
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## Acknowledgments
-
-- VoiceBank-DEMAND dataset
-- PyTorch community
-- Audio processing research community
+MIT; see [LICENSE](LICENSE).

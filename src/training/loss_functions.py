@@ -1,23 +1,30 @@
 import torch
 # Loss functions
-def si_sdr_loss(pred, target, eps=1e-8):
+def si_sdr(pred, target, eps=1e-8):
+    """Scale-invariant signal-to-distortion ratio in dB, one value per batch item.
+
+    Both signals are made zero-mean over time first. Higher is better. Accepts
+    ``[B, 1, T]``, ``[B, T]`` or ``[T]`` (returns shape ``[B]``, or a scalar for ``[T]``).
     """
-    SI_SDRI stands for Signal to Distortion Ratio Improvement.
-        It is a measure of the improvement in signal-to-distortion ratio when using a denoising model.
-        It is calculated as the difference between the signal-to-distortion ratio of the denoised signal and the signal-to-distortion ratio of the noisy signal.
-        The higher the SI_SDRI, the better the denoising model.
-    """
-    # pred, target: shape (batch_size, 1, time_steps)
-    pred, target = pred.squeeze(1), target.squeeze(1)
+    single = pred.dim() == 1
+    pred = pred.reshape(1 if single else pred.shape[0], -1)
+    target = target.reshape(1 if single else target.shape[0], -1)
+    pred = pred - pred.mean(dim=-1, keepdim=True)
+    target = target - target.mean(dim=-1, keepdim=True)
     target_energy = torch.sum(target**2, dim=-1, keepdim=True) + eps
     alpha = torch.sum(pred * target, dim=-1, keepdim=True) / target_energy
     target_scaled = alpha * target
     noise = pred - target_scaled
-    si_sdr_val = 10 * torch.log10(
+    value = 10 * torch.log10(
         (torch.sum(target_scaled**2, dim=-1) + eps) /
         (torch.sum(noise**2, dim=-1) + eps)
     )
-    return -si_sdr_val.mean()  # negative for minimization
+    return value[0] if single else value
+
+
+def si_sdr_loss(pred, target, eps=1e-8):
+    """Negative mean SI-SDR (dB). Already a loss: minimise it, do not negate it again."""
+    return -si_sdr(pred, target, eps).mean()
 
 def spectral_l1(pred, target, n_fft=512, hop_length=128):
     """
@@ -28,14 +35,17 @@ def spectral_l1(pred, target, n_fft=512, hop_length=128):
     STFT stands for Short-Time Fourier Transform.
         This is the magnitude spectrum of the predicted and target signals.
     """
-    pred_mag = torch.stft(pred.squeeze(1), 
-                          n_fft=n_fft, 
-                          hop_length=hop_length, 
+    window = torch.hann_window(n_fft, device=pred.device, dtype=pred.dtype)
+    pred_mag = torch.stft(pred.reshape(-1, pred.shape[-1]),
+                          n_fft=n_fft,
+                          hop_length=hop_length,
+                          window=window,
                           return_complex=True).abs()
-    
-    target_mag = torch.stft(target.squeeze(1), 
-                            n_fft=n_fft, 
-                            hop_length=hop_length, 
+
+    target_mag = torch.stft(target.reshape(-1, target.shape[-1]),
+                            n_fft=n_fft,
+                            hop_length=hop_length,
+                            window=window,
                             return_complex=True).abs()
     
     return torch.mean(torch.abs(pred_mag - target_mag))
