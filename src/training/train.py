@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import time
 import warnings
@@ -57,12 +58,34 @@ def build_parser() -> argparse.ArgumentParser:
     o.add_argument('--weight-decay', type=float, default=1e-4)
     o.add_argument('--patience', type=int, default=8, help='early-stopping patience (epochs)')
     o.add_argument('--steps-per-epoch', type=int, default=None, help='limit training batches per epoch')
+    o.add_argument('--scheduler', default='plateau', choices=['plateau', 'cosine'],
+                   help='plateau: ReduceLROnPlateau(factor=0.5, patience=3) on validation loss; '
+                        'cosine: linear warm-up, then cosine decay to --min-lr at --epochs')
+    o.add_argument('--warmup-epochs', type=int, default=0, help='cosine only')
+    o.add_argument('--min-lr', type=float, default=1e-6, help='cosine only: final learning rate')
     o.add_argument('--seed', type=int, default=0)
     o.add_argument('--device', default=None, help="default: 'cuda' if available else 'cpu'")
     o.add_argument('--out-dir', default='runs/v3')
     o.add_argument('--resume', nargs='?', const='auto', default=None,
                    help='resume from a last.pt (default: <out-dir>/last.pt)')
     return p
+
+
+def build_scheduler(optimizer, args):
+    """Learning-rate schedule stepped once per epoch (see ``--scheduler``)."""
+    if args.scheduler == 'plateau':
+        return torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=3)
+    floor = args.min_lr / args.lr
+
+    def factor(step: int) -> float:  # step = number of epochs already finished
+        if step < args.warmup_epochs:
+            return (step + 1) / (args.warmup_epochs + 1)
+        # first epoch after warm-up trains at the full rate, the last one at --min-lr
+        span = max(1, args.epochs - args.warmup_epochs - 1)
+        progress = min(1.0, (step - args.warmup_epochs) / span)
+        return floor + (1 - floor) * 0.5 * (1 + math.cos(math.pi * progress))
+
+    return torch.optim.lr_scheduler.LambdaLR(optimizer, factor)
 
 
 def seed_everything(seed: int) -> None:
@@ -168,7 +191,7 @@ def main(argv=None) -> dict:
         ckpt = None
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=3)
+    scheduler = build_scheduler(optimizer, args)
     if ckpt is not None:
         optimizer.load_state_dict(ckpt['optimizer'])
         scheduler.load_state_dict(ckpt['scheduler'])
@@ -193,8 +216,11 @@ def main(argv=None) -> dict:
         train_loss = train_model(model, train_loader, optimizer, loss_fn=denoise_loss,
                                  max_batches=args.steps_per_epoch)
         val_loss, val_imp = validate(model, val_loader)
-        scheduler.step(val_loss)
-        lr = optimizer.param_groups[0]['lr']
+        lr = optimizer.param_groups[0]['lr']  # the rate this epoch was trained with
+        if args.scheduler == 'plateau':
+            scheduler.step(val_loss)
+        else:
+            scheduler.step()
         seconds = time.time() - t0
 
         for k, v in (('epoch', epoch), ('train_loss', train_loss), ('val_loss', val_loss),

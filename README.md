@@ -115,7 +115,9 @@ python -m src.training.train --data-dir D:/vbd_16k --out-dir runs/v3 --resume
 ```
 
 Defaults: `AudioUNet_v3`, 2 s random crops at 16 kHz with gain/noise-level augmentation,
-batch 16, AdamW (lr 3e-4, weight decay 1e-4), `ReduceLROnPlateau(factor=0.5, patience=3)`,
+batch 16, AdamW (lr 3e-4, weight decay 1e-4), `ReduceLROnPlateau(factor=0.5, patience=3)`
+(or `--scheduler cosine --warmup-epochs 2 --patience 100`, which is what `docs/EXPERIMENTS.md`
+now recommends),
 gradient clipping at 5, early stopping after 8 epochs without a better validation loss,
 up to 50 epochs. The same loss (`denoise_loss`: time-domain L1 + MSE, multi-resolution STFT
 magnitude and log-magnitude, a small level term) is used for training and validation, and
@@ -125,7 +127,8 @@ Each epoch writes to `--out-dir`: `best.pt`, `last.pt` (with optimizer/scheduler
 `--resume`), `history.json`, `config.json` and `training_curves.png`. See
 `python -m src.training.train --help` for all flags (`--max-samples`, `--steps-per-epoch`,
 `--model v1|v2|v3`, `--base-channels`, `--depth`, `--num-workers`, ...). On Windows, use
-`--num-workers 0` if DataLoader worker processes misbehave.
+`--num-workers 0` if DataLoader worker processes misbehave. Keep the 16 kHz data on an SSD:
+from a spinning disk an epoch took about 4.5 minutes instead of about 30 seconds.
 
 ## Evaluate
 
@@ -203,6 +206,7 @@ unseen speakers). Measured on November 27, 2026 with
 | SI-SDR (dB) | 8.444 |   18.794 | +10.350 |
 | SNR (dB)    | 8.444 |   18.835 | +10.391 |
 | STOI        | 0.921 |    0.943 |  +0.022 |
+| PESQ (wide-band) | 1.972 | 2.844 | +0.872 |
 
 Notes on this run:
 
@@ -210,8 +214,10 @@ Notes on this run:
   crops, AdamW at 3e-4). Early stopping never triggered and the learning rate was never
   reduced; validation loss was still falling slowly at the end (best at epoch 50, validation
   SI-SDR improvement +8.73 dB on 2-second centre crops), so the model is not fully converged.
-- PESQ was not measured because the optional `pesq` package was not installed.
-- This is a single run with seed 0; no repeats were made, so run-to-run variation is unknown.
+- PESQ was added on November 30, 2026 by re-evaluating the same checkpoint after
+  installing `pesq`; the other rows are unchanged.
+- Repeat runs (another seed, and a cosine learning-rate schedule) landed within about
+  0.1 dB of this one on the validation set; see `docs/EXPERIMENTS.md`.
 - Nobody has done a listening test yet. The numbers say the output is closer to the clean
   reference; they do not by themselves say it sounds good.
 
