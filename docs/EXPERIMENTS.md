@@ -108,13 +108,90 @@ DEMUCS.
 patience setting). Keep E0 as the reported model in the README; nothing measured here
 justifies replacing it.
 
-## Next question: is the model too small, or does it need more data?
+## E4-E7: is the model too small, or does it need more data? (round 2)
 
-The train/validation gap says the model is under-fitting, so the next experiments change
-capacity and data, one at a time, with the cosine schedule and two seeds each:
+**Question.** Train loss is only slightly below validation loss and both were still
+falling, so the model is under-fitting. Two ways to give it more to work with, tested one
+at a time against E2/E3 (cosine, same seeds 0 and 1):
 
-1. `--base-channels 48` (10.4 M parameters, 1.4x; channels are capped at 512 in the deepest
-   layers, so width grows the model less than you might expect). Same data.
-2. Train on `trainset_56spk_wav` (twice the speakers) at the current size. Needs the
-   56-speaker set resampled to 16 kHz and copied to the SSD first.
-3. Longer training (100 epochs) only if 1 or 2 is still improving at the end.
+| Run | Change from E2/E3 | Seed | Training files | Epochs | Optimizer steps |
+|-----|-------------------|------|---------------:|-------:|----------------:|
+| E4  | wider: `--base-channels 48` (10.4 M parameters, 1.4x) | 0 | 10,802 | 50 | about 33,750 |
+| E5  | wider, as E4 | 1 | 10,802 | 50 | about 33,750 |
+| E6  | more speakers: `--subset trainset_28spk_wav trainset_56spk_wav` | 0 | 33,877 | 16 | about 33,870 |
+| E7  | more speakers, as E6 | 1 | 33,877 | 16 | about 33,870 |
+
+Width grows the model less than "1.5x the channels" suggests, because channels are capped
+at 512 in the deepest layers.
+
+**Equal compute, not equal epochs.** The combined set is 3.1x larger, so 50 epochs over it
+would also mean 3.1x more training steps, and any gain could come from the extra steps
+rather than the extra speakers. E6/E7 therefore run 16 epochs, which is the same number
+of optimizer steps as E2/E3 (with 1 warm-up epoch instead of 2, about the same number of
+warm-up steps). Validation is unchanged: speakers p226 and p287, 770 files, all from the
+28-speaker set; the 56-speaker set has none of them. The 56-speaker set contains 58
+speakers that do not overlap the 28-speaker set or the test speakers (p232, p257). I have
+not checked whether its noise recordings match the 28-speaker set's.
+
+**Prediction (written before running).**
+
+- Wider (E4/E5): val SI-SDRi +0.1 to +0.3 dB over E2/E3 (+8.83 dB average). Train loss
+  falls further than validation loss, so the gap between them widens a little.
+- More speakers (E6/E7): +0.2 to +0.4 dB. Train loss ends a little higher than in E2/E3
+  (more varied data is harder to fit) and the gap to validation loss narrows.
+- So more data helps more than more width. As before, a gap smaller than about 0.1 dB
+  (the seed noise) counts as no difference.
+
+**Results (November 30, 2026), validation set.**
+
+| Run | Change | Seed | Best val loss (epoch) | Val SI-SDRi at best | Final train loss | Val minus train loss | Wall time |
+|-----|--------|------|------------------|---------:|--------:|--------:|-------:|
+| E2  | (reference) | 0 | 0.0594 (50) | +8.85 dB | 0.0563 | +0.0031 | 24 min |
+| E3  | (reference) | 1 | 0.0594 (46) | +8.81 dB | 0.0563 | +0.0032 | 23 min |
+| E4  | wider       | 0 | 0.0583 (50) | +9.02 dB | 0.0546 | +0.0037 | 71 min |
+| E5  | wider       | 1 | 0.0578 (49) | +9.04 dB | 0.0540 | +0.0039 | 32 min |
+| E6  | 86 speakers | 0 | 0.0581 (16) | +9.02 dB | 0.0590 | -0.0010 | 85 min |
+| E7  | 86 speakers | 1 | 0.0583 (16) | +8.92 dB | 0.0592 | -0.0010 | 87 min |
+
+- **Wider: +0.20 dB** (average +9.03 vs +8.83), the same direction and size on both seeds,
+  about twice the seed noise. A real gain, inside the predicted range. Train loss fell more
+  than validation loss, so the gap widened slightly, as predicted.
+- **More speakers at equal compute: +0.14 dB** (average +8.97 vs +8.83). Both seeds beat
+  both reference runs, but the two seeds differ by 0.10 dB, so this is a small gain at the
+  edge of the noise. **The prediction that more data beats more width was wrong** at this
+  training budget.
+- With 86 speakers, train loss ended *above* validation loss. Training clips are augmented
+  and now come from 3x more varied recordings, so they are harder than the 770 validation
+  clips. The model is far from memorising this data, which means more data will only pay
+  off fully with more training steps (or more capacity) to absorb it.
+- Wall times vary for reasons other than the model. E4 overlapped with the 56-speaker data
+  preparation (90 s per epoch against E5's 34 s). E6/E7 took 0.13-0.15 s per step against
+  0.04 s for E2/E3; the cause was not measured (other programs on the PC, or file reads
+  across 3x more files). Measure this before running longer experiments on the 86-speaker
+  data.
+
+**Test set, run once on the chosen model (E5, best validation loss in this round).**
+
+| Model | SI-SDR (dB) | STOI | PESQ (wide-band) |
+|-------|------------:|-----:|-----------------:|
+| Noisy input       |  8.44 | 0.921 | 1.97 |
+| E0 (7.5 M, plateau) | 18.79 | 0.943 | 2.84 |
+| E5 (10.4 M, cosine) | 18.86 | 0.945 | 2.85 |
+
+The 0.2 dB validation gain shrank to 0.06 dB on the test set. Validation and test differ
+(two different pairs of speakers, 2-second centre crops versus full utterances), and with
+only two validation speakers a 0.2 dB difference can partly reflect those two voices. A
+lesson for the next rounds: gains of a few tenths of a dB need more validation speakers,
+or several seeds evaluated on test after the choice is made, before they can be trusted
+to generalise.
+
+**Decision.** Keep width 48 as the default for the next round. More data is worth keeping
+too, but only together with a longer training budget.
+
+## Next question (round 3, not started): combine both, and train longer
+
+1. Measure why steps on the 86-speaker data were 3x slower, and fix it if it is the
+   loader.
+2. Wider model on 86 speakers, at the E4/E5 budget and at 2x that budget.
+3. Consider holding out 4-6 speakers for validation instead of 2, so smaller gains can be
+   trusted.

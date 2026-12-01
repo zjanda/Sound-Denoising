@@ -1,4 +1,5 @@
 import argparse
+from pathlib import Path
 
 import torch
 
@@ -30,3 +31,16 @@ def test_cosine_without_warmup_starts_at_full_rate():
     lrs = _lrs(epochs=5, warmup=0)
     assert abs(lrs[0] - 3e-4) < 1e-12
     assert abs(lrs[-1] - 1e-6) < 1e-12
+
+
+def test_several_training_subsets_are_combined(synthetic_dir):
+    from src.training.train import build_datasets, build_parser
+
+    one = build_parser().parse_args(['--subset', 'trainset_28spk_wav'])
+    two = build_parser().parse_args(['--subset', 'trainset_28spk_wav', 'testset_wav'])
+    train1, val1 = build_datasets(one, synthetic_dir)
+    train2, val2 = build_datasets(two, synthetic_dir)
+    assert len(train2) + len(val2) > len(train1) + len(val1)
+    # every pair still matches by file name
+    for item in train2.manifest:
+        assert Path(item['noisy_path']).name == Path(item['clean_path']).name

@@ -38,7 +38,8 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument('--data-dir', default=None,
                    help='dataset root (default: $VOICEBANK_DEMAND_DIR or the workspace file; '
                         f'with --synthetic: {DEFAULT_SYNTHETIC_DIR})')
-    d.add_argument('--subset', default='trainset_28spk_wav')
+    d.add_argument('--subset', nargs='+', default=['trainset_28spk_wav'],
+                   help='one or more training subsets, combined (validation speakers are taken from all of them)')
     d.add_argument('--val-speakers', nargs='+', default=['p226', 'p287'])
     d.add_argument('--synthetic', action='store_true',
                    help='use (and create if missing) a synthetic dataset at --data-dir')
@@ -97,7 +98,7 @@ def seed_everything(seed: int) -> None:
 def resolve_data_dir(args) -> Path:
     if args.synthetic:
         data_dir = Path(args.data_dir or DEFAULT_SYNTHETIC_DIR)
-        if not (data_dir / f'clean_{args.subset}').is_dir():
+        if not (data_dir / f'clean_{args.subset[0]}').is_dir():
             print(f'Creating synthetic dataset in {data_dir} ...')
             make_synthetic_dataset(data_dir, sample_rate=args.sample_rate, seed=args.seed)
         return data_dir
@@ -105,7 +106,8 @@ def resolve_data_dir(args) -> Path:
 
 
 def build_datasets(args, data_dir: Path):
-    manifest = create_manifest(None, data_dir, args.subset, save=False)
+    manifest = [item for subset in args.subset
+                for item in create_manifest(None, data_dir, subset, save=False)]
     train_m, val_m = split_by_speaker(manifest, args.val_speakers)
     if not val_m:
         warnings.warn(f'no files from validation speakers {args.val_speakers}; '

@@ -195,29 +195,31 @@ hundreds of milliseconds.
 
 ## Results
 
-`AudioUNet_v3` at its defaults (7.52 M parameters), trained on the 16 kHz copy of
-VoiceBank-DEMAND `trainset_28spk_wav` (10,802 files; speakers p226 and p287, 770 files,
-held out for validation) and evaluated on full utterances of `testset_wav` (824 files, two
-unseen speakers). Measured on November 27, 2026 with
-`python -m src.training.evaluate --checkpoint runs/v3/best.pt --data-dir D:/vbd_16k`:
+Current model: `AudioUNet_v3` with `--base-channels 48` (10.4 M parameters), trained for 50
+epochs with the cosine schedule on the 16 kHz copy of VoiceBank-DEMAND `trainset_28spk_wav`
+(10,802 files; speakers p226 and p287, 770 files, held out for validation), chosen on the
+validation set (experiment E5 in `docs/EXPERIMENTS.md`). Evaluated once on full utterances
+of `testset_wav` (824 files, two unseen speakers) on November 30, 2026:
 
-| Metric      | Noisy | Denoised | Change  |
-|-------------|------:|---------:|--------:|
-| SI-SDR (dB) | 8.444 |   18.794 | +10.350 |
-| SNR (dB)    | 8.444 |   18.835 | +10.391 |
-| STOI        | 0.921 |    0.943 |  +0.022 |
-| PESQ (wide-band) | 1.972 | 2.844 | +0.872 |
+```bash
+python -m src.training.train --data-dir data/vbd_16k --num-workers 0 --base-channels 48     --scheduler cosine --warmup-epochs 2 --patience 100 --seed 1 --out-dir runs/e5_w48_s1
+python -m src.training.evaluate --checkpoint runs/e5_w48_s1/best.pt --data-dir data/vbd_16k
+```
 
-Notes on this run:
+| Metric           | Noisy | Denoised | Change  | First model (7.5 M, Nov 27) |
+|------------------|------:|---------:|--------:|----------------------------:|
+| SI-SDR (dB)      | 8.444 |   18.855 | +10.411 | 18.794 |
+| SNR (dB)         | 8.444 |   18.907 | +10.462 | 18.835 |
+| STOI             | 0.921 |    0.945 |  +0.024 | 0.943 |
+| PESQ (wide-band) | 1.972 |    2.851 |  +0.879 | 2.844 |
 
-- Training ran all 50 epochs in about 34 minutes on one RTX 5090 (batch size 16, 2-second
-  crops, AdamW at 3e-4). Early stopping never triggered and the learning rate was never
-  reduced; validation loss was still falling slowly at the end (best at epoch 50, validation
-  SI-SDR improvement +8.73 dB on 2-second centre crops), so the model is not fully converged.
-- PESQ was added on November 30, 2026 by re-evaluating the same checkpoint after
-  installing `pesq`; the other rows are unchanged.
-- Repeat runs (another seed, and a cosine learning-rate schedule) landed within about
-  0.1 dB of this one on the validation set; see `docs/EXPERIMENTS.md`.
+Notes:
+
+- On the validation set the wider model beat the first one by about 0.2 dB, consistently
+  over two seeds. On the test set the gain shrank to 0.06 dB SI-SDR and 0.01 PESQ, which is
+  within run-to-run noise. Treat the two models as roughly equal on this test set.
+- Training took 32 minutes (34 s per epoch) on one RTX 5090 with the data on an SSD.
+- The noisy-input PESQ (1.97) matches the published figure for this test set.
 - Nobody has done a listening test yet. The numbers say the output is closer to the clean
   reference; they do not by themselves say it sounds good.
 
